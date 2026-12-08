@@ -1,0 +1,52 @@
+/* 디자인 토큰 — 색상은 의미에 따라만 사용합니다.
+   브랜드(청록)는 버튼·링크 등 "행동"에만 쓰고, 운전 주의 분류(DW-01~04)는 별도 색으로 구분합니다.
+   '안전'을 뜻하는 초록색은 쓰지 않습니다. (공식 주의문구가 없다는 것이 안전하다는 뜻은 아니므로) */
+:root {
+  --bg: #F3F7F7;
+  --surface: #FFFFFF;
+  --surface-2: #EAF1F1;
+  --ink: #0F2A2C;
+  --ink-2: #485F5F;
+  --line: #D9E4E3;
+
+  --brand: #0A7A70;
+  --brand-ink: #FFFFFF;
+  --brand-soft: #DDF1EE;
+
+  /* 운전 주의 분류 */
+  --dw1: #B42318; --dw1-bg: #FDE9E7;   /* DW-01 운전 회피 */
+  --dw2: #8A5200; --dw2-bg: #FFEFCF;   /* DW-02 졸음·진정 */
+  --dw3: #4B3FA6; --dw3-bg: #ECE9FB;   /* DW-03 어지러움·시야·인지 */
+  --dw4: #3F5252; --dw4-bg: #E6ECEC;   /* DW-04 정보 미확인 */
+
+  /* 출처 라벨 */
+  --src-ocr: #7A4B00; --src-ocr-bg: #FFF3DC;
+  --src-official: #0B5C8A; --src-official-bg: #E0F0FA;
+  --src-ai: #5A3FA0; --src-ai-bg: #EFEAFB;
+
+  --wip-bg: #FFF7E0; --wip-line: #F0D68A; --wip-ink: #6B4A00;
+
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow: 0 1px 2px rgba(15, 42, 44, .06), 0 4px 16px rgba(15, 42, 44, .06);
+  --gap: 16px;
+  --tab-h: 64px;
+  --side-w: 248px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0A1616; --surface: #112121; --surface-2: #183030; --ink: #E6F2F0; --ink-2: #A3BBB8; --line: #244341;
+    --brand: #3CC2B3; --brand-ink: #062320; --brand-soft: #123C38;
+    --dw1: #FF9B90; --dw1-bg: #3E1814;
+    --dw2: #FFC866; --dw2-bg: #3A2A08;
+    --dw3: #BDB4FF; --dw3-bg: #262150;
+    --dw4: #B5C7C7; --dw4-bg: #22393A;
+    --src-ocr: #FFC866; --src-ocr-bg: #3A2A08;
+    --src-official: #8FD0FF; --src-official-bg: #0F2D42;
+    --src-ai: #CDBFFF; --src-ai-bg: #2A2150;
+    --wip-bg: #302407; --wip-line: #5E4A14; --wip-ink: #FFD98A;
+    --shadow: none;
+  }
+}

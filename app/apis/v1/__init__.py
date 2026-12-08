@@ -4,6 +4,7 @@ from app.apis.v1.admin_routers import admin_router
 from app.apis.v1.analysis_routers import analysis_router
 from app.apis.v1.auth_routers import auth_router
 from app.apis.v1.chatbot_routers import chatbot_router
+from app.apis.v1.compat_routers import compat_router
 from app.apis.v1.consultation_routers import consultation_router
 from app.apis.v1.document_routers import document_router
 from app.apis.v1.drug_routers import drug_router
@@ -26,3 +27,4 @@ v1_routers.include_router(guide_router)
 v1_routers.include_router(consultation_router)
 v1_routers.include_router(tts_router)
 v1_routers.include_router(admin_router)
+v1_routers.include_router(compat_router)  # 프론트엔드(1주차 명세서) 호환 주소

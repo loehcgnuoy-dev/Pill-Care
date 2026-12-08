@@ -13,6 +13,7 @@ from app.models.users import User
 from app.repositories.document_repository import DocumentRepository
 from app.services.medications import create_from_parsed
 from app.services.ocr_client import OcrClient
+from app.services.ocr_v97 import V97PrescriptionParser
 from app.services.prescription_parser import PrescriptionParser, get_prescription_parser
 from app.services.privacy import mask_pii
 
@@ -147,6 +148,10 @@ async def process_document(document_id: int, content: bytes, ocr_client: OcrClie
 
         # OCR 텍스트 → 처방 항목 정리 (규칙 기반 / LLM 교체 가능) → 약 매칭 → medications 생성
         parse_started = time.perf_counter()
+        # CLOVA 응답에 OCR 파트 v9.7 결과가 있으면 그 약 후보를 사용 (원본 응답은 여기서만 쓰고 저장 안 함)
+        v97 = output.raw_response.get("v97") if output.raw_response else None
+        if v97 and v97.get("medications"):
+            parser = V97PrescriptionParser(v97)
         parsed = await parser.parse(masked_text)
         ocr_result.parsed_json = parsed.to_json()
         ocr_result.parse_model = parser.model

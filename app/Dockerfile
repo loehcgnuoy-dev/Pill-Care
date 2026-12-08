@@ -19,6 +19,8 @@ RUN uv sync --group app --no-dev --frozen
 
 # 4. 로컬 소스 코드를 컨테이너 내부로 복사합니다.
 COPY ./app ./app
+# OCR 파트 v9.7 파서 (app/services/ocr_v97.py가 이 파일을 불러옴)
+COPY ./OCR/scripts/ocr_document_v9_7.py ./OCR/scripts/ocr_document_v9_7.py
 
 # 5. 해당 이미지를 활용하여 도커컨테이너 실행시 실행되는 명령어입니다.
 # FastAPI를 uvicorn을 활용하여 비동기 환경으로 서버를 실행합니다.

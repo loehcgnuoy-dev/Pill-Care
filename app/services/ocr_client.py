@@ -1,11 +1,19 @@
 """OCR 엔진 연결부.
 
-OCR 담당은 OcrClient 형식(recognize)에 맞춰 CLOVA OCR 클라이언트를 구현하고
-get_ocr_client()에서 반환하도록 바꾸면 된다. 백엔드 흐름(상태 변경·결과 저장)은 수정할 필요 없음.
+CLOVA_OCR_URL·CLOVA_OCR_SECRET이 있으면 ClovaOcrClient(CLOVA General OCR V2 + OCR 파트 v9.7 파서),
+없으면 개발용 StubOcrClient를 쓴다. 백엔드 흐름(상태 변경·결과 저장)은 documents.process_document.
 """
 
+import json
+import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+import httpx
+
+from app.core import config
+from app.services import ocr_v97
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,57 @@ class StubOcrClient:
         )
 
 
+_CLOVA_FORMATS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "png", "application/pdf": "pdf"}
+
+
+class ClovaOcrClient:
+    """CLOVA General OCR V2 호출. 요청 형식은 OCR/scripts/11_clova_v9_7_incoming.py와 같음.
+    raw_response는 v9.7 파싱에만 쓰고 DB에는 저장하지 않는다 (documents.process_document)."""
+
+    engine = "CLOVA"
+
+    def __init__(self, url: str, secret: str, timeout: float = 60.0):
+        self.url = url
+        self.secret = secret
+        self.timeout = timeout
+
+    async def recognize(self, content: bytes, mime_type: str) -> OcrOutput:
+        fmt = _CLOVA_FORMATS.get(mime_type, "jpg")
+        message = {
+            "version": "V2",
+            "requestId": str(uuid.uuid4()),
+            "timestamp": int(time.time() * 1000),
+            "images": [{"format": fmt, "name": "upload"}],
+        }
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            reply = await client.post(
+                self.url,
+                headers={"X-OCR-SECRET": self.secret},
+                data={"message": json.dumps(message)},
+                files={"file": (f"upload.{fmt}", content, mime_type)},
+            )
+        reply.raise_for_status()
+        payload = reply.json()
+        images = payload.get("images") or []
+        if not images or any(img.get("inferResult") != "SUCCESS" for img in images):
+            raise ValueError("CLOVA OCR inferResult가 SUCCESS가 아닙니다.")
+        return output_from_payload(self.engine, payload)
+
+
+def output_from_payload(engine: str, payload: dict[str, Any]) -> OcrOutput:
+    fields_ = [f for img in payload.get("images", []) for f in img.get("fields", [])]
+    confidences = [float(f["inferConfidence"]) for f in fields_ if isinstance(f.get("inferConfidence"), int | float)]
+    v97 = ocr_v97.parse_payload(payload)
+    text = ocr_v97.lines_text(v97) if v97 else " ".join(f.get("inferText", "") for f in fields_)
+    return OcrOutput(
+        engine=engine,
+        full_text=text,
+        avg_confidence=round(sum(confidences) / len(confidences), 3) if confidences else None,
+        raw_response={"clova": payload, "v97": v97},
+    )
+
+
 def get_ocr_client() -> OcrClient:
-    # TODO(OCR 담당): config.CLOVA_OCR_URL / CLOVA_OCR_SECRET이 있으면 ClovaOcrClient 반환
+    if config.CLOVA_OCR_URL and config.CLOVA_OCR_SECRET:
+        return ClovaOcrClient(config.CLOVA_OCR_URL, config.CLOVA_OCR_SECRET)
     return StubOcrClient()

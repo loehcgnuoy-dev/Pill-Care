@@ -53,6 +53,13 @@ _SUMMARY = {
     "DW-03": "어지러움이나 시야 이상 등 운전에 영향을 줄 수 있는 증상 안내가 있습니다.",
     "DW-04": NO_WARNING_NOTICE,
 }
+
+
+def summary_plain(code: str) -> str:
+    """DW 코드별 쉬운 설명 한 줄."""
+    return _SUMMARY[code]
+
+
 _SEARCH_SECTIONS = (SECTION_WARNING, SECTION_CAUTION, SECTION_SIDE_EFFECT)
 
 SOURCE_NAME_MFDS = "식품의약품안전처 의약품개요정보(e약은요)"

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.dependencies.security import get_request_user
 from app.models.guides import FeedbackReason, Guide, RatingType
 from app.models.users import User
+from app.services.compat import guide_spec_fields
 from app.services.guides import GuideService
 
 guide_router = APIRouter(prefix="/guides", tags=["guides"])
@@ -37,6 +38,8 @@ def guide_dict(g: Guide, *, with_content: bool = True) -> dict[str, Any]:
     }
     if with_content:
         data["content"] = g.content
+        if g.content:
+            data.update(guide_spec_fields(g))  # 프론트엔드 화면용 필드 (prescription_summary, medication_guides 등)
     return data
 
 

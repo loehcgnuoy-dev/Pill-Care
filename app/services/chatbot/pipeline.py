@@ -173,12 +173,25 @@ def _gather_evidence(bundles: list[dict[str, Any]], intent: Intent, question: st
     return evidence
 
 
+def _with_prescribed(
+    summary: str, intent: Intent, targets: list[str], prescribed: dict[str, tuple[str, str]] | None
+) -> str:
+    """[백엔드 머지] 복용법 질문은 사용자가 확인한 처방 복용법을 먼저 보여준다 (가이드에 연결된 대화일 때)."""
+    if intent != "dosage" or not prescribed:
+        return summary
+    lines = [f"- {prescribed[s][0]}: {prescribed[s][1]}" for s in targets if s in prescribed]
+    if not lines:
+        return summary
+    return "\n".join(["처방전(직접 확인한 내용) 기준:", *lines, "", "공식 허가 용법:", summary])
+
+
 async def answer_turn(
     state: ChatState,
     history: list[dict[str, Any]],
     question: str,
     preset_id: str | None = None,
     selected_item_seqs: list[str] | None = None,
+    prescribed: dict[str, tuple[str, str]] | None = None,
 ) -> TurnResult:
     if selected_item_seqs is not None:
         state = state.model_copy(update={"item_seqs": list(dict.fromkeys(selected_item_seqs))})
@@ -219,6 +232,7 @@ async def answer_turn(
         names = ", ".join(f"'{n}'" for n in not_found)
         notices.append(f"{names}은(는) 식약처 자료에서 찾지 못해 이번 답변에서 제외했어요.")
     summary = finalize(gen.summary, notices)
+    summary = _with_prescribed(summary, intent, targets, prescribed)
 
     # 9. 안전 플래그
     alert = any(TAG_PATTERNS[t].search(e.text) for e in evidence for t in _ALERT_TAGS)

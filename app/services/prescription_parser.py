@@ -39,6 +39,9 @@ class ParsedItem:
     # OCR이 숫자 자리에 영문자를 읽는 등 다시 확인이 필요한 부분 (FR-003 "미확인" 표시용)
     unconfirmed_fields: list[str] = field(default_factory=list)
     ocr_suspect_text: str | None = None
+    # OCR v9.7 결과가 있을 때만 채움: 약 이름 글자 중 최저 인식 신뢰도, 같은 약 중복 인식 의심
+    ocr_confidence: float | None = None
+    possible_repeat: bool = False
 
 
 @dataclass
@@ -46,6 +49,10 @@ class ParsedPrescription:
     institution_name: str | None
     issued_date: date | None
     items: list[ParsedItem]
+    # OCR v9.7 결과가 있을 때만 채움: 자동 분류한 문서 종류, 약봉투·포장 주의문구(마스킹), 확인 필요 사유
+    detected_doc_type: str | None = None
+    notices: list[str] = field(default_factory=list)
+    review_reasons: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)

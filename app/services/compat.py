@@ -14,12 +14,8 @@ from app.models.medications import MatchStatus, Medication
 from app.models.users import UserLifeProfile
 from app.services.driving_warning import summary_plain
 from app.services.drug_matching import strength_of
+from app.services.guides import BASE_SYMPTOM_CHECKLIST
 
-SYMPTOM_CHECKLIST = [
-    "졸음이나 어지러움이 느껴지면 운전을 멈추고 안전한 곳에 정차하세요.",
-    "증상이 계속되면 운전하지 말고 의사·약사에게 문의하세요.",
-    "복용량이나 복용 시간을 스스로 바꾸지 마세요.",
-]
 IMAGE_RETENTION_POLICY = "원본 이미지는 인식 직후 메모리에서 파기되며 서버에 저장하지 않습니다."
 PRIVACY_NOTICE = "이 질문지에는 생활정보가 들어 있어요. 저장·공유는 직접 선택해 주세요."
 
@@ -40,14 +36,19 @@ def _num(value: Any) -> Any:
 
 
 # ---------- OCR ----------
-def unconfirmed_fields(med: Medication) -> list[str]:
+def unconfirmed_fields(med: Medication, parsed: dict[str, Any] | None = None) -> list[str]:
     fields = [k for k in ("dose_per_time", "times_per_day", "total_days") if getattr(med, k) is None]
-    if med.match_status == MatchStatus.NEEDS_CONFIRM and strength_of(med.raw_name) is None:
-        fields.insert(0, "strength")
-    return fields
+    flagged = (parsed or {}).get("unconfirmed_fields") or []
+    for key in ("strength", "drug_name"):
+        if key in flagged or (
+            key == "strength" and med.match_status == MatchStatus.NEEDS_CONFIRM and not strength_of(med.raw_name)
+        ):
+            fields.insert(0, key)
+    return list(dict.fromkeys(fields))
 
 
-def ocr_item(index: int, med: Medication) -> dict[str, Any]:
+def ocr_item(index: int, med: Medication, parsed: dict[str, Any] | None = None) -> dict[str, Any]:
+    """parsed: 같은 순서의 ocr_results.parsed_json 항목 (OCR v9.7 신뢰도·중복 의심 포함)."""
     candidates = [dict(c) for c in (med.match_candidates or [])]
     drug = med.drug
     if drug is not None and not any(c.get("item_seq") == drug.item_seq for c in candidates):
@@ -63,6 +64,7 @@ def ocr_item(index: int, med: Medication) -> dict[str, Any]:
         )
     for c in candidates:
         c.setdefault("strength", strength_of(str(c.get("item_name", ""))))
+    parsed = parsed or {}
     return {
         "item_index": index,
         "medication_id": med.id,
@@ -70,10 +72,30 @@ def ocr_item(index: int, med: Medication) -> dict[str, Any]:
         "drug_name": med.raw_name,
         "strength": strength_of(med.raw_name),
         "prescribed_dosage": {k: _num(getattr(med, k)) for k in _DOSAGE_KEYS},
-        "unconfirmed_fields": unconfirmed_fields(med),
+        "unconfirmed_fields": unconfirmed_fields(med, parsed),
+        "ocr_confidence": parsed.get("ocr_confidence"),
+        "possible_repeat": bool(parsed.get("possible_repeat")),
         "match_status": med.match_status,
         "requires_user_confirmation": med.match_status != MatchStatus.AUTO_MATCHED,
         "candidates": candidates,
+    }
+
+
+_DOC_KIND = {"PRESCRIPTION": "prescription", "PILL_ENVELOPE": "medicine_bag", "DRUG_PACKAGE": "packaging"}
+_DOC_LABEL = {"prescription": "처방전", "medicine_bag": "약봉투", "packaging": "의약품 포장지"}
+
+
+def doc_type_check(selected: str, detected: str | None) -> dict[str, Any]:
+    """사용자가 고른 문서 종류와 OCR v9.7 자동 분류 비교."""
+    expected = _DOC_KIND.get(selected)
+    mismatch = bool(expected and detected in _DOC_LABEL and detected != expected)
+    return {
+        "selected": selected,
+        "detected": detected,
+        "mismatch": mismatch,
+        "message": f"선택한 문서 종류와 달리 {_DOC_LABEL[detected]}로 보여요. 인식 결과를 한 번 더 확인해 주세요."
+        if mismatch and detected
+        else "",
     }
 
 
@@ -97,6 +119,8 @@ def guide_spec_fields(guide: Guide) -> dict[str, Any]:
                 "driving_caution_code": code,
                 "driving_guide_plain": summary_plain(code),
                 "official_caution_raw": " ".join(sentences) or None,
+                "driving_symptoms": m.get("driving_symptoms", []),
+                "side_effects": m.get("side_effects", []),
                 "cautions": m.get("cautions", []),
                 "source": m.get("source"),
             }
@@ -107,7 +131,8 @@ def guide_spec_fields(guide: Guide) -> dict[str, Any]:
         "driving_overall": content.get("driving_overall"),
         "medication_guides": medication_guides,
         "life_guides": content.get("life_guides", []),
-        "symptom_safety_checklist": SYMPTOM_CHECKLIST if content else [],
+        # v1 가이드(부작용 데이터 반영 전)는 기본 문구만
+        "symptom_safety_checklist": content.get("symptom_checklist", BASE_SYMPTOM_CHECKLIST) if content else [],
         "grounding_verified": bool(meds) and all(m.get("source") for m in meds),
     }
 

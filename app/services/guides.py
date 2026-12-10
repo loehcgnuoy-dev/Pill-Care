@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from tortoise.transactions import in_transaction
 
 from app.core import default_logger
+from app.models.documents import OcrResult
 from app.models.enums import JobStatus
 from app.models.guides import FeedbackReason, Guide, GuideFeedback, GuideSource, HealthContent, RatingType, SourceType
 from app.models.medications import Medication
@@ -27,6 +28,16 @@ SAFETY_DISCLAIMER = (
     "이 가이드는 식약처 공식 허가정보를 바탕으로 정리한 참고 안내입니다. "
     "처방 변경이나 복용 중단은 반드시 의사·약사와 상의하세요."
 )
+# 증상 안전수칙 기본 문구 (약별 부작용 데이터가 없어도 항상 표시)
+BASE_SYMPTOM_CHECKLIST = [
+    "졸음이나 어지러움이 느껴지면 운전을 멈추고 안전한 곳에 정차하세요.",
+    "증상이 계속되면 운전하지 말고 의사·약사에게 문의하세요.",
+    "복용량이나 복용 시간을 스스로 바꾸지 마세요.",
+]
+# 운전에 영향을 줄 수 있는 부작용 용어
+_DRIVING_SYMPTOM = re.compile(r"졸|어지|현기|시야|흐림|흐려|복시|나른|권태|피로|무력|실신|저혈당|의식")
+MAX_SIDE_EFFECT_TERMS = 8
+
 # SAF-001: 생성 문장에 임의 중단·용량 변경 권고가 들어가면 차단
 _FORBIDDEN = re.compile(r"(복용|약)을?\s*(중단|끊)(하세요|하십시오|해도\s*됩니다)|용량을\s*(늘리|줄이)세요")
 
@@ -80,9 +91,48 @@ def life_rules(contexts: list[DrugContext], profile: dict[str, Any] | None) -> l
     return tips
 
 
+def side_effect_terms(ctx: DrugContext) -> list[str]:
+    """의약품 DB 파트 drug_side_effects(kind=부작용) → '어지러움(어지럽고 핑 돎)' 형태 용어 목록."""
+    terms: list[str] = []
+    for r in ctx.side_effects:
+        if not r.effect:
+            continue
+        term = f"{r.effect}({r.easy_term})" if r.easy_term and r.easy_term != r.effect else r.effect
+        if term not in terms:
+            terms.append(term)
+    return terms
+
+
+def driving_symptoms(ctx: DrugContext) -> list[str]:
+    found: list[str] = []
+    for r in ctx.side_effects:
+        text = " ".join(x for x in (r.effect, r.standard_term, r.easy_term) if x)
+        if r.effect and _DRIVING_SYMPTOM.search(text) and r.effect not in found:
+            found.append(r.effect)
+    return found
+
+
+def symptom_checklist(contexts: list[DrugContext]) -> list[str]:
+    lines = [
+        f"{c.name}: 알려진 부작용 중 {', '.join(ds)} 증상이 나타나면 운전을 멈추고 안전한 곳에서 쉬세요."
+        for c in contexts
+        if (ds := driving_symptoms(c))
+    ]
+    return [*lines, *BASE_SYMPTOM_CHECKLIST]
+
+
+async def document_notices(meds: list[Medication]) -> list[str]:
+    """복약 항목을 만든 문서의 OCR 주의문구 (OCR v9.7 notices, 마스킹된 값)."""
+    doc_ids = list(dict.fromkeys(m.document_id for m in meds if m.document_id))  # type: ignore[attr-defined]
+    found: list[str] = []
+    for r in await OcrResult.filter(document_id__in=doc_ids, parsed_json__isnull=False).order_by("id"):
+        found += (r.parsed_json or {}).get("notices") or []
+    return list(dict.fromkeys(found))
+
+
 class TemplateGuideGenerator:
     model = "rule-template"
-    prompt_version = "guide-rule-v1"
+    prompt_version = "guide-rule-v2"  # v2: 의약품 DB 부작용 데이터로 증상 안전수칙 생성
     temperature: float | None = None
 
     async def generate(self, contexts: list[DrugContext], profile: dict[str, Any] | None) -> GenerationResult:
@@ -117,6 +167,8 @@ class TemplateGuideGenerator:
                         "dosage_basis": "PERSONAL_PRESCRIPTION" if med.dose_per_time else "OFFICIAL_LABEL",
                     },
                     "driving": ctx.driving(),
+                    "driving_symptoms": driving_symptoms(ctx),
+                    "side_effects": side_effect_terms(ctx)[:MAX_SIDE_EFFECT_TERMS],
                     "cautions": cautions,
                     "source": ctx.citation(),
                 }
@@ -128,6 +180,7 @@ class TemplateGuideGenerator:
 
         overall = overall_code([c.driving_code for c in contexts])
         meds = [c.medication for c in contexts]
+        notices = await document_notices(meds)
         content = {
             "prescription_summary": {
                 "max_duration_days": max((m.total_days or 0 for m in meds), default=0) or None,
@@ -140,6 +193,8 @@ class TemplateGuideGenerator:
             },
             "medication_guides": guides,
             "life_guides": [{"title": t, "body": b, "basis": basis} for t, b, basis in tips],
+            "symptom_checklist": symptom_checklist(contexts) + [f"약봉투 안내: {n}" for n in notices],
+            "document_notices": notices,
             "safety_disclaimer": SAFETY_DISCLAIMER,
         }
         return GenerationResult(content=content, sources=sources)

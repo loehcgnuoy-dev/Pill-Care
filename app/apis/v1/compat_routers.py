@@ -32,6 +32,7 @@ from app.repositories.user_repository import UserRepository
 from app.services.auth import AuthService
 from app.services.compat import (
     IMAGE_RETENTION_POLICY,
+    doc_type_check,
     guide_spec_fields,
     now_iso,
     ocr_item,
@@ -163,22 +164,40 @@ async def compat_upload_ocr(
     results = [r for d in documents for r in d.ocr_results if r.error_message is None]  # type: ignore[attr-defined]
     confidences = [float(r.avg_confidence) for r in results if r.avg_confidence is not None]
     ocr_ms = sum(r.ocr_ms or 0 for r in results)
-    low = any(d.quality_status == "LOW_QUALITY" for d in documents)
     meds = await MedicationService().list_for_user(user, upload_group_id=group_id)
+    # 문서별 parsed_json 항목과 그 문서에서 만든 복약 항목은 같은 순서 (create_from_parsed)
+    parsed_items: dict[int, dict[str, Any]] = {}
+    notices: list[str] = []
+    checks: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    for d in documents:
+        parsed = next((r.parsed_json for r in d.ocr_results if r.parsed_json), None) or {}  # type: ignore[attr-defined]
+        doc_meds = [m for m in meds if m.document_id == d.id]  # type: ignore[attr-defined]
+        parsed_items.update({m.id: p for m, p in zip(doc_meds, parsed.get("items", []), strict=False)})
+        notices += parsed.get("notices") or []
+        reasons += parsed.get("review_reasons") or []
+        if parsed.get("detected_doc_type"):
+            checks.append(doc_type_check(d.doc_type, parsed["detected_doc_type"]))
+    mismatch = next((c for c in checks if c["mismatch"]), None)
+    low = any(d.quality_status == "LOW_QUALITY" for d in documents)
     first = next((d for d in documents if d.institution_name or d.issued_date), None)
+    message = "글자가 잘 보이지 않아요. 밝은 곳에서 문서 전체가 보이게 다시 촬영해 주세요." if low else ""
     return {
         "session_id": str(group_id),
         "image_quality": {
             "status": "LOW_QUALITY" if low else "OK",
             "retake_recommended": low,
-            "message": "글자가 잘 보이지 않아요. 밝은 곳에서 문서 전체가 보이게 다시 촬영해 주세요." if low else "",
+            "message": message or (mismatch["message"] if mismatch else ""),
         },
         "extracted_metadata": {
             "hospital_name": first.institution_name if first else None,
             "prescribed_date": first.issued_date.isoformat() if first and first.issued_date else None,
             "ocr_confidence": round(sum(confidences) / len(confidences), 3) if confidences else None,
         },
-        "extracted_items": [ocr_item(i, m) for i, m in enumerate(meds)],
+        "extracted_items": [ocr_item(i, m, parsed_items.get(m.id)) for i, m in enumerate(meds)],
+        "document_type_checks": checks,
+        "document_notices": list(dict.fromkeys(notices)),
+        "review_reasons": list(dict.fromkeys(reasons)),
         "latency_ms": {"ocr_ms": ocr_ms, "matching_ms": max(total_ms - ocr_ms, 0)},
         "image_retention_policy": IMAGE_RETENTION_POLICY,
     }

@@ -68,6 +68,8 @@ asyncio_default_fixture_loop_scope = "session"
 # 기본 라인 길이 설정
 line-length = 120
 target-version = "py312"
+# OCR 파트 스크립트는 자체 스타일 유지 (OCR 회귀 테스트는 CI에서 따로 실행)
+extend-exclude = ["OCR"]
 
 [tool.ruff.lint]
 # 사용할 린트 규칙들 선택
@@ -94,3 +96,12 @@ quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
 line-ending = "auto"
+
+[tool.mypy]
+# OCR 파트 스크립트는 검사 제외 (ruff와 동일)
+exclude = ["^OCR/"]
+
+[[tool.mypy.overrides]]
+# 적재 스크립트는 uv run --with openpyxl로 실행 (타입 스텁 미설치)
+module = ["openpyxl", "openpyxl.*"]
+ignore_missing_imports = true

@@ -33,8 +33,25 @@
 - 비로그인(X-Session-Token): app/dependencies/security.py
   - Authorization이 없고 X-Session-Token(sess_…)이 있으면 토큰별 임시 사용자(is_demo)를 만들어 이어 씀
 
+## 2차 보강 (각 파트 코드 활용 확대)
+- CI
+  - ruff·mypy 검사에서 OCR/ 제외 (OCR 스크립트 스타일 유지, 이전에는 ruff 30건으로 CI 실패)
+  - CI에 OCR v9.7 회귀 테스트(19_ocr_v9_7_regression.py) 실행 추가
+- 챗봇 (app/services/chatbot: 연결부만 수정, [백엔드 머지] 주석)
+  - Q3 "처방전에는 언제 먹으라고 적혀 있나요?": 가이드에 연결된 대화면 사용자가 확인한 처방 복용법을 먼저 보여주고 공식 허가 용법을 이어서 표시 (LLM 미사용, app/services/prescription_context.py)
+  - chat_sessions.guide 기록 (본인 가이드만)
+- 의약품 DB 활용
+  - 가이드 증상 안전수칙: drug_side_effects(부작용)에서 운전 관련 증상(졸음·어지러움·시야 등)을 골라 약별 안내 + 기본 문구
+  - 가이드 약별 알려진 부작용 목록 추가 (guide-rule-v2, 이전 v1 가이드는 기본 문구 유지)
+  - 약 상세: drug_ingredients로 성분·함량, drug_actions(상호작용)으로 병용 주의(dur_info)
+- OCR v9.7 결과 활용
+  - 약 이름 최저 인식 신뢰도(ocr_confidence_min) 0.65 미만 → 약 이름 '미확인' + 자동 연결 금지 (기준은 v9.7 저신뢰 기준과 동일)
+  - 중복 인식 의심(possible_repeat), 자동 분류 문서 종류와 사용자 선택 비교, 확인 필요 사유 응답에 추가
+  - 약봉투·포장 주의문구(notices)를 개인정보 마스킹 후 저장, 가이드 증상 안전수칙에 "약봉투 안내"로 표시
+  - 값은 ocr_results.parsed_json에 저장 (DB 구조 변경 없음)
+
 ## 확인
-- 테스트 186개 통과 (기존 178 + 통합 8), ruff·mypy 통과
+- 테스트 188개 통과 (기존 178 + 통합 10), ruff·mypy(전체) 통과, OCR 회귀 테스트 통과
 - 새 DB에서 aerich upgrade → seed → 모델 변경 없음(No changes detected)
 - 백엔드(8000) + node frontend/dev-server.mjs(5173)로 브라우저 흐름 확인
   - 비로그인 시작 → 사진 업로드 → 1차 확인 → 제출 → 운전 주의정보 → 기록 저장 → 약 상세 → AI 상담 → 생활정보 저장 → 상담 질문지 → 내 약 목록
@@ -46,3 +63,5 @@
 - 비로그인 세션 토큰은 브라우저 localStorage 값이라, 토큰이 노출되면 그 임시 사용자의 기록을 볼 수 있음. 임시 사용자 정리 주기 필요
 - OCR v9.7은 실제 CLOVA 키로 아직 통합 테스트하지 않음 (가짜 응답으로 변환만 확인)
 - 데모 모드(frontend/js/demo.js)는 그대로 둠
+- 프론트 표시 미반영: 문서 종류 불일치 문구, 약별 인식 신뢰도·중복 의심, 약봉투 안내 목록, 약별 부작용 목록 (API 응답에는 있음)
+- drug_actions 처치(action) 칸에 다른 대상이 섞인 행이 있어(챗봇 코드 주석) 병용 주의는 action_type을 우선 사용

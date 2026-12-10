@@ -21,9 +21,13 @@ from app.services.prescription_parser import (
     RuleBasedPrescriptionParser,
     _mark_unconfirmed,
 )
+from app.services.privacy import mask_pii
 
 V97_PATH = Path(__file__).resolve().parents[2] / "OCR" / "scripts" / "ocr_document_v9_7.py"
 V97_MODEL = "OCR_V9.7"
+# v9.7의 저신뢰 기준(_quality: confidence < 0.65)과 같게 맞춤 → 약 이름을 '미확인'으로 표시하고 자동 연결하지 않음
+LOW_NAME_CONFIDENCE = 0.65
+MAX_NOTICES = 5
 
 _AMOUNT = re.compile(r"(\d+(?:\.\d+)?|1/2)\s*([가-힣A-Za-z㎎㎖%]+)?")
 _INT = re.compile(r"(\d+)")
@@ -96,7 +100,25 @@ def to_item(med: dict[str, Any]) -> ParsedItem | None:
         route=med.get("timing"),
     )
     _mark_unconfirmed(item, name)
+    confidence = med.get("ocr_confidence_min")
+    item.ocr_confidence = float(confidence) if isinstance(confidence, int | float) else None
+    if item.ocr_confidence is not None and item.ocr_confidence < LOW_NAME_CONFIDENCE:
+        item.unconfirmed_fields.insert(0, "drug_name")
+    item.possible_repeat = bool(med.get("possible_repeat"))
     return item
+
+
+def notices(result: dict[str, Any]) -> list[str]:
+    """약봉투·포장의 주의문구 줄 (v9.7 notices). 개인정보는 가린다."""
+    texts = [mask_pii(n.get("text")) or "" for n in result.get("notices", [])]
+    return list(dict.fromkeys(t for t in texts if t))[:MAX_NOTICES]
+
+
+def review_reasons(result: dict[str, Any]) -> list[str]:
+    reasons = [str(w["reason"]) for w in result.get("warnings", []) if w.get("requires_review") and w.get("reason")]
+    if result.get("classification_requires_review"):
+        reasons.append("document_type_uncertain")
+    return list(dict.fromkeys(reasons))
 
 
 class V97PrescriptionParser:
@@ -116,4 +138,7 @@ class V97PrescriptionParser:
             institution_name=base.institution_name,
             issued_date=base.issued_date,
             items=items or base.items,
+            detected_doc_type=self.result.get("detected_type"),
+            notices=notices(self.result),
+            review_reasons=review_reasons(self.result),
         )

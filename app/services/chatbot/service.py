@@ -22,6 +22,7 @@ from app.repositories.drug_repository import drug_summaries
 from app.services.chatbot.pipeline import answer_turn
 from app.services.chatbot.types import ChatState, Evidence
 from app.services.chatbot.validate import DRIVING_SAFETY_NOTICE, SOURCE_NAME
+from app.services.prescription_context import owned_guide, prescribed_dosages
 
 SESSION_NOT_FOUND = "해당 챗봇 대화 세션을 찾을 수 없습니다."
 MESSAGE_NOT_FOUND = "피드백을 남길 챗봇 메시지를 찾을 수 없습니다."
@@ -64,6 +65,10 @@ class ChatbotService:
         else:
             session = await self.repo.create_session(user.id)
 
+        # [백엔드 머지] 가이드에 연결된 대화: chat_sessions.guide 기록 + 처방 복용법 전달
+        guide = await owned_guide(user, req.guide_id)
+        if guide is not None and session.guide_id != guide.id:  # type: ignore[attr-defined]
+            session.guide = guide
         recent = await self.repo.recent_messages(session)
         history = [{"role": m.role.value.lower(), "content": m.content} for m in recent]
         result = await answer_turn(
@@ -72,6 +77,7 @@ class ChatbotService:
             req.question,
             preset_id=req.preset_id,
             selected_item_seqs=req.item_seqs,
+            prescribed=await prescribed_dosages(guide),
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
 
@@ -110,7 +116,7 @@ class ChatbotService:
             ],
         )
         state = result.state.model_dump()
-        if req.guide_id:  # 가이드 FK는 백엔드 머지 때 chat_sessions.guide로 옮긴다
+        if req.guide_id:  # 가이드 FK는 chat_sessions.guide에 기록 (state 값은 기존 호환용으로 유지)
             state["guide_id"] = req.guide_id
         session.state = state
         if not session.title:

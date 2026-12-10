@@ -3,8 +3,9 @@ from typing import Any
 from fastapi import HTTPException, status
 from tortoise.expressions import Q
 
-from app.models.drugs import Drug, DrugAlias, DrugDosage
+from app.models.drugs import Drug, DrugAction, DrugAlias, DrugDosage, DrugIngredient, TextSection
 from app.services.driving_warning import drug_driving_summary, source_citation
+from app.services.drug_matching import strength_of
 from app.services.drug_text import (
     SECTION_CAUTION,
     SECTION_DOSAGE,
@@ -16,6 +17,8 @@ from app.services.drug_text import (
     normalize_name,
 )
 
+MAX_INTERACTIONS = 5
+
 
 def drug_brief(drug: Drug) -> dict[str, Any]:
     return {
@@ -24,6 +27,7 @@ def drug_brief(drug: Drug) -> dict[str, Any]:
         "item_name": drug.item_name,
         "entp_name": drug.entp_name,
         "main_ingredient": drug.ingredient_name,
+        "strength": strength_of(drug.item_name),
         "class_name": drug.class_name,
         "dosage_form": drug.dosage_form,
         "is_prescription": drug.is_prescription,
@@ -64,8 +68,23 @@ class DrugService:
     async def detail(self, drug: Drug) -> dict[str, Any]:
         sections = await load_sections(drug.id)
         dosages = await DrugDosage.filter(drug=drug).order_by("seq", "id")
+        ingredients = await DrugIngredient.filter(drug=drug).order_by("id")
+        interactions = await DrugAction.filter(drug=drug, section=TextSection.INTERACTION).order_by("seq")
+        brief = drug_brief(drug)
+        if len(ingredients) == 1 and ingredients[0].amount is not None:
+            brief["strength"] = f"{format(ingredients[0].amount.normalize(), 'f')}{ingredients[0].unit or ''}"
         return {
-            **drug_brief(drug),
+            **brief,
+            # 의약품 DB 파트 drug_ingredients / drug_actions (프론트 약 상세의 성분·함량, 병용 주의)
+            "main_ingredients": [i.ingredient_name for i in ingredients]
+            or ([drug.ingredient_name] if drug.ingredient_name else []),
+            "dur_info": list(
+                dict.fromkeys(
+                    f"{a.target or '이 약을 쓰는 모든 사람'}: {a.action_type or a.action}"
+                    for a in interactions
+                    if a.action_type or a.action
+                )
+            )[:MAX_INTERACTIONS],
             "efficacy": sections.get(SECTION_EFFICACY),
             "easy_summary": drug.easy_summary,
             "symptom_tags": drug.symptom_tags,

@@ -36,8 +36,8 @@ def today() -> date:
 async def create_from_parsed(user_id: int, document: Document, item: ParsedItem) -> Medication:
     match = await match_drug_name(item.raw_name)
     status_ = match.status
-    # OCR 오인식 의심(예: 5OOmg)이 있으면 자동 연결하지 않고 사용자 확인 요청
-    if status_ == MatchStatus.AUTO_MATCHED and "strength" in item.unconfirmed_fields:
+    # OCR 오인식 의심(예: 5OOmg)이나 약 이름 인식 신뢰도가 낮으면 자동 연결하지 않고 사용자 확인 요청
+    if status_ == MatchStatus.AUTO_MATCHED and {"strength", "drug_name"} & set(item.unconfirmed_fields):
         status_ = MatchStatus.NEEDS_CONFIRM
     return await Medication.create(
         user_id=user_id,

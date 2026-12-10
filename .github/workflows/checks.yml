@@ -89,3 +89,7 @@ jobs:
         run: |
           uv run coverage run -m pytest app
           uv run coverage report -m
+
+      - name: OCR v9.7 regression
+        working-directory: OCR/scripts
+        run: uv run python 19_ocr_v9_7_regression.py

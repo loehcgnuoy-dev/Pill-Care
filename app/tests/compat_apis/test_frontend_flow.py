@@ -240,3 +240,154 @@ class TestOcrV97Adapter(TestCase):
         assert parsed.items[0].raw_name == "아모디핀정5밀리그램"
         empty = await ocr_v97.V97PrescriptionParser({"medications": []}).parse("코메키나캡슐 1일 3회 1캡슐 3일분")
         assert empty.items[0].raw_name == "코메키나캡슐"  # v9.7 후보가 없으면 규칙 파서 결과
+
+
+class FakeV97Client:
+    """CLOVA 대신 v9.7 결과를 돌려주는 OCR 클라이언트 (약봉투 사진 가정)."""
+
+    engine = "CLOVA"
+
+    async def recognize(self, content: bytes, mime_type: str):
+        from app.services.ocr_client import OcrOutput
+
+        v97 = {
+            "detected_type": "medicine_bag",
+            "classification_requires_review": False,
+            "medications": [
+                {
+                    "drug_name": "코메키나캡슐",
+                    "dose_per_time": "1캡슐",
+                    "times_per_day": "3회",
+                    "days": "3일",
+                    "ocr_confidence_min": 0.97,
+                },
+                {
+                    "drug_name": "아모디핀정 5mg",
+                    "dose_per_time": "1정",
+                    "times_per_day": "2회",
+                    "days": "30일",
+                    "ocr_confidence_min": 0.41,
+                    "possible_repeat": True,
+                },
+            ],
+            "notices": [{"text": "졸음이 올 수 있으니 운전에 주의하세요 010-1234-5678"}],
+            "warnings": [{"reason": "no_aligned_numeric_table_headers"}],
+        }
+        text = (
+            "○○약국\n조제일 2026-11-24\n환자 김지민\n코메키나캡슐 1캡슐 3회 3일\n졸음이 올 수 있으니 운전에 주의하세요"
+        )
+        return OcrOutput(engine=self.engine, full_text=text, avg_confidence=0.9, raw_response={"v97": v97})
+
+
+class TestIntegrationUpgrades(TestCase):
+    """통합 브랜치 보강: OCR v9.7 정보 활용, 의약품 DB 부작용·성분 활용, 챗봇 처방 복용법."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await seed_sample()
+        from app.models.drugs import Drug, DrugAction, DrugIngredient, DrugSideEffect, TextSection
+
+        comekina = await Drug.get(item_seq="SAMPLE0003")
+        for seq, (effect, easy) in enumerate([("졸음", "졸림"), ("구역", "메스꺼움"), ("어지러움", None)], 1):
+            await DrugSideEffect.create(drug=comekina, seq=seq, kind="부작용", effect=effect, easy_term=easy)
+        await DrugIngredient.create(drug=comekina, ingredient_name="메틸에페드린염산염", amount=25, unit="mg")
+        await DrugAction.create(
+            drug=comekina, seq=1, section=TextSection.INTERACTION, target="다른 감기약", action_type="함께 복용 금지"
+        )
+
+    async def test_v97_metadata_in_ocr_response_and_guide(self):
+        from unittest.mock import patch
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with patch("app.apis.v1.compat_routers.get_ocr_client", return_value=FakeV97Client()):
+                upload = await client.post(
+                    "/api/v1/ocr/prescriptions",
+                    headers=GUEST,
+                    data={"document_type": "PRESCRIPTION"},
+                    files=[("images", ("bag.png", PNG_BYTES, "image/png"))],
+                )
+            assert upload.status_code == 200, upload.text
+            body = upload.json()
+            items = {i["drug_name"]: i for i in body["extracted_items"]}
+            # 약 이름 인식 신뢰도가 낮으면 '미확인' + 자동 연결 금지
+            amlo = items["아모디핀정 5mg"]
+            assert amlo["ocr_confidence"] == 0.41
+            assert amlo["unconfirmed_fields"][0] == "drug_name"
+            assert amlo["match_status"] == "NEEDS_CONFIRM"
+            assert amlo["possible_repeat"] is True
+            assert items["코메키나캡슐"]["match_status"] == "AUTO_MATCHED"
+            # 처방전을 골랐는데 약봉투로 분류 → 확인 문구
+            assert body["document_type_checks"][0]["mismatch"] is True
+            assert "약봉투" in body["image_quality"]["message"]
+            # 주의문구는 개인정보(전화번호)를 가린 채로
+            assert body["document_notices"] == ["졸음이 올 수 있으니 운전에 주의하세요 010-****-5678"]
+            assert body["review_reasons"] == []  # requires_review 없는 경고는 사유로 올리지 않음
+
+            confirmed = [
+                {
+                    "item_index": i["item_index"],
+                    "selected_item_seq": i["candidates"][0]["item_seq"],
+                    "drug_name": i["drug_name"],
+                    "prescribed_dosage": i["prescribed_dosage"],
+                }
+                for i in body["extracted_items"]
+            ]
+            patch_res = await client.patch(
+                f"/api/v1/ocr/sessions/{body['session_id']}/items", headers=GUEST, json={"confirmed_items": confirmed}
+            )
+            assert patch_res.status_code == 200, patch_res.text
+            seqs = [c["selected_item_seq"] for c in confirmed]
+            guide = await client.post(
+                "/api/v1/guides/generate",
+                headers=GUEST,
+                json={"session_id": body["session_id"], "confirmed_medications": [{"item_seq": s} for s in seqs]},
+            )
+            g = guide.json()
+            checklist = g["symptom_safety_checklist"]
+            # 의약품 DB 부작용 데이터 → 운전 관련 증상만 골라 약별 안내
+            assert checklist[0].startswith("코메키나캡슐: 알려진 부작용 중 졸음, 어지러움")
+            assert "약봉투 안내: 졸음이 올 수 있으니 운전에 주의하세요 010-****-5678" in checklist
+            comekina = next(m for m in g["medication_guides"] if m["item_seq"] == "SAMPLE0003")
+            assert comekina["side_effects"] == ["졸음(졸림)", "구역(메스꺼움)", "어지러움"]
+
+            # 챗봇 Q3: 처방 복용법을 먼저 보여주고, 세션을 가이드에 연결
+            chat = await client.post(
+                "/api/v1/chatbot/messages",
+                headers=GUEST,
+                json={
+                    "guide_id": g["guide_id"],
+                    "item_seqs": ["SAMPLE0003"],
+                    "preset_id": "Q3",
+                    "question": "처방전에는 언제 먹으라고 적혀 있나요?",
+                    "input_mode": "BUTTON",
+                },
+            )
+            assert chat.status_code == 200, chat.text
+            answer = chat.json()["answer"]
+            assert answer.startswith("처방전(직접 확인한 내용) 기준:")
+            assert "코메키나캡슐: 1회 1캡슐, 하루 3번, 3일분" in answer
+            from app.models.chat import ChatSession
+
+            session = await ChatSession.get(id=chat.json()["chat_session_id"])
+            assert str(session.guide_id) == g["guide_id"]  # type: ignore[attr-defined]
+            # 다른 사용자의 가이드 번호를 보내면 연결하지 않음
+            other = await client.post(
+                "/api/v1/chatbot/messages",
+                headers={"X-Session-Token": "sess_other1234"},
+                json={
+                    "guide_id": g["guide_id"],
+                    "item_seqs": ["SAMPLE0003"],
+                    "preset_id": "Q3",
+                    "question": "처방전에는 언제 먹으라고 적혀 있나요?",
+                },
+            )
+            assert not other.json()["answer"].startswith("처방전(직접 확인한 내용)")
+
+    async def test_drug_detail_uses_ingredients_and_actions(self):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            detail = (await client.get("/api/v1/drugs/SAMPLE0003", headers=GUEST)).json()
+            assert detail["main_ingredients"] == ["메틸에페드린염산염"]
+            assert detail["strength"] == "25mg"
+            assert detail["dur_info"] == ["다른 감기약: 함께 복용 금지"]
+            plain = (await client.get("/api/v1/drugs/SAMPLE0005", headers=GUEST)).json()
+            assert plain["dur_info"] == []

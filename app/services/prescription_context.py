@@ -20,7 +20,8 @@ def prescribed_line(med: Medication) -> str:
     parts = [
         f"1회 {dose}" if (dose := dose_text(med)) else None,
         frequency_text(med),
-        med.condition_text or med.route,
+        med.condition_text,
+        med.route,
         f"{med.total_days}일분" if med.total_days else None,
     ]
     filled = [p for p in parts if p]

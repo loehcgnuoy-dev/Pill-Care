@@ -23,6 +23,7 @@ from app.models.users import AlcoholFrequency, DrivingFrequency, User, UserLifeP
 from app.services.driving_warning import DW_LABEL, SAFETY_NOTICE, overall_code
 from app.services.drug_text import SECTION_INTERACTION, SECTION_WARNING, split_sentences
 from app.services.med_context import DrugContext, build_contexts, dose_text, frequency_text, profile_snapshot
+from app.services.recovery import fail_stale_guides
 
 SAFETY_DISCLAIMER = (
     "이 가이드는 식약처 공식 허가정보를 바탕으로 정리한 참고 안내입니다. "
@@ -298,12 +299,14 @@ class GuideService:
             await guide.save()
 
     async def get(self, user: User, guide_id: int) -> Guide:
+        await fail_stale_guides(id=guide_id, user_id=user.id)
         guide = await Guide.get_or_none(id=guide_id, user_id=user.id)
         if guide is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="가이드를 찾을 수 없습니다.")
         return guide
 
     async def list_for_user(self, user: User, limit: int) -> list[Guide]:
+        await fail_stale_guides(user_id=user.id)
         return await Guide.filter(user_id=user.id).order_by("-id").limit(limit)
 
     async def add_feedback(

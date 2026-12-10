@@ -16,6 +16,7 @@ from app.services.ocr_client import OcrClient
 from app.services.ocr_v97 import V97PrescriptionParser
 from app.services.prescription_parser import PrescriptionParser, get_prescription_parser
 from app.services.privacy import mask_pii
+from app.services.recovery import fail_stale_documents
 
 # 임시 기준값: OCR 평균 신뢰도가 이보다 낮으면 재촬영 권장. OCR 테스트 후 조정 (논의 안건 보류 항목)
 LOW_QUALITY_CONFIDENCE = 0.7
@@ -82,12 +83,15 @@ class DocumentService:
         return content, mime, ext
 
     async def get_document(self, user: User, document_id: int) -> Document:
+        # 조회 시점에도 멈춘 작업을 정리 (워커가 재시작돼도 '처리 중'에 계속 머물지 않게)
+        await fail_stale_documents(id=document_id, user_id=user.id)
         document = await self.repo.get_for_user(user.id, document_id)
         if document is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="문서를 찾을 수 없습니다.")
         return document
 
     async def list_documents(self, user: User, upload_group_id: UUID | None, limit: int) -> list[Document]:
+        await fail_stale_documents(user_id=user.id)
         return await self.repo.list_for_user(user.id, upload_group_id, limit)
 
     async def delete_document(self, user: User, document_id: int) -> None:

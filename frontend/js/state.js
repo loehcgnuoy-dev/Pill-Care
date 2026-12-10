@@ -21,6 +21,7 @@ export function blankItem() {
     dose_per_time: "", dose_per_time_max: null, dose_unit: "", times_per_day: "", times_per_day_max: null,
     route: "", total_days: "", condition_text: "",
     unconfirmed: [], match_status: "UNMATCHED", candidates: [], selected: null,
+    ocr_confidence: null, possible_repeat: false,
   };
 }
 
@@ -39,6 +40,7 @@ function normItem(it, i) {
     unconfirmed: it.unconfirmed_fields || [],
     match_status: it.match_status || "UNMATCHED", candidates: cands,
     selected: auto && cands[0] ? cands[0].item_seq : null,
+    ocr_confidence: it.ocr_confidence ?? null, possible_repeat: !!it.possible_repeat,
   };
 }
 
@@ -50,6 +52,9 @@ export function ocrFromResponse(r, images, documentType) {
     quality: r.image_quality || null,
     hospital_name: meta.hospital_name || "", prescribed_date: meta.prescribed_date || "", confidence: meta.ocr_confidence ?? null,
     items: (r.extracted_items || []).map(normItem),
+    // OCR 자동 분류와 고른 문서 종류가 다를 때 안내, 약봉투·포장 주의문구(인식 원문)
+    typeMessage: ((r.document_type_checks || []).find((c) => c.mismatch) || {}).message || "",
+    notices: r.document_notices || [],
   };
 }
 
@@ -57,7 +62,7 @@ export function ocrFromResponse(r, images, documentType) {
 export function manualOcr(images, documentType, notReadyError) {
   return {
     sessionId: null, documentType, images, notReady: notReadyError, quality: null,
-    hospital_name: "", prescribed_date: "", confidence: null, items: [blankItem()],
+    hospital_name: "", prescribed_date: "", confidence: null, items: [blankItem()], typeMessage: "", notices: [],
   };
 }
 

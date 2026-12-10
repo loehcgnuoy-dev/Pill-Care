@@ -51,6 +51,11 @@ export default async function drug({ args }) {
     cautionRaw ? h("details", { class: "orig" }, h("summary", null, "공식 원문 보기"),
       h("blockquote", null, highlight(cautionRaw, keywords)),
       src ? h("p", { class: "small muted", style: "margin:0 0 12px" }, `출처: ${src.source_name} · 공식 데이터 갱신 ${fmtDate(src.source_updated_at)}${src.last_synced_at ? ` · 최종 조회 ${fmtDate(src.last_synced_at)}` : ""}`) : null) : null,
+    // 의약품 DB 부작용 데이터: 운전에 영향을 줄 수 있는 증상과 알려진 부작용 (가이드에서 온 값)
+    mg && (mg.driving_symptoms || []).length
+      ? h("p", { class: "small" }, h("b", null, "운전 중 주의할 부작용: "), mg.driving_symptoms.join(", ")) : null,
+    mg && (mg.side_effects || []).length
+      ? h("details", { class: "orig" }, h("summary", null, "알려진 부작용 보기"), h("p", { class: "small" }, mg.side_effects.join(", "))) : null,
     infoErr instanceof NotReadyError ? prepNotice(infoErr) : null,
   );
 

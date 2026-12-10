@@ -21,13 +21,13 @@ from app.apis.v1.auth_routers import _token_response
 from app.core import config
 from app.core.utils.security import hash_password
 from app.dependencies.security import get_request_user
-from app.dtos.auth import LoginRequest
+from app.dtos.auth import ConsentItem, LoginRequest
 from app.models.documents import DocType, Document
 from app.models.drugs import Drug
 from app.models.enums import JobStatus
 from app.models.guides import Guide
 from app.models.medications import Medication
-from app.models.users import AlcoholFrequency, DrivingFrequency, User, UserLifeProfile
+from app.models.users import REQUIRED_CONSENTS, AlcoholFrequency, DrivingFrequency, User, UserLifeProfile
 from app.repositories.user_repository import UserRepository
 from app.services.auth import AuthService
 from app.services.compat import (
@@ -57,6 +57,7 @@ class CompatSignupRequest(BaseModel):
     password: Annotated[str, Field(min_length=8, max_length=64)]
     nickname: Annotated[str, Field(min_length=1, max_length=50)]
     driver_type: str | None = None
+    consents: list[ConsentItem] = Field(default_factory=list)
 
 
 class CompatLoginRequest(BaseModel):
@@ -67,12 +68,19 @@ class CompatLoginRequest(BaseModel):
 
 @compat_router.post("/accounts/signup", status_code=status.HTTP_201_CREATED)
 async def compat_signup(body: CompatSignupRequest) -> dict[str, Any]:
-    """프론트 회원가입 화면에는 동의 항목 UI가 없어 user_consents는 기록하지 않는다 (통합 메모 참고)."""
+    """필수 동의(이용약관·개인정보·민감정보·AI 안내·만 14세 이상)를 받아 user_consents에 기록한다."""
+    agreed = {c.consent_type for c in body.consents if c.agreed}
+    if missing := sorted(REQUIRED_CONSENTS - agreed):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"필수 동의 항목에 동의해야 합니다: {', '.join(missing)}"
+        )
     repo = UserRepository()
     email = str(body.email).lower()
     if await repo.exists_by_email(email):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 사용 중인 이메일입니다.")
-    user = await repo.create_user(email=email, password_hash=hash_password(body.password), name=body.nickname)
+    async with in_transaction():
+        user = await repo.create_user(email=email, password_hash=hash_password(body.password), name=body.nickname)
+        await repo.create_consents(user, [(c.consent_type, c.agreed) for c in body.consents])
     return {"user_id": user.id, "detail": "회원가입이 완료되었습니다."}
 
 

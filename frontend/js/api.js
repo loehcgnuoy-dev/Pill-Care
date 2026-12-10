@@ -134,10 +134,10 @@ async function request(path, { method = "GET", body, query, form, what, blob = f
 }
 
 /* ================= 회원 ================= */
-export async function signup({ email, password, nickname, driverType }) {
+export async function signup({ email, password, nickname, driverType, consents = [] }) {
   return request("/accounts/signup", {
     method: "POST", what: "회원가입",
-    body: { email, password, nickname, driver_type: driverType },
+    body: { email, password, nickname, driver_type: driverType, consents },
   });
 }
 export async function login(email, password) {
@@ -194,6 +194,13 @@ export const sendMessage = (body) => run("sendMessage", [body], () =>
   request("/chatbot/messages", { method: "POST", body, what: "AI 챗봇 답변" }));
 export const sendMessageFeedback = (messageId, body) => run("sendMessageFeedback", [messageId, body], () =>
   request(`/chatbot/messages/${encodeURIComponent(messageId)}/feedback`, { method: "POST", body, what: "답변 평가" }));
+
+// 음성 번호 명령: 브라우저 음성 인식 결과("1번")를 보내면 해당 질문 버튼의 답변을 돌려줍니다.
+export const sendVoiceCommand = (body) => run("sendVoiceCommand", [body], () =>
+  request("/chatbot/voice-commands", { method: "POST", body, what: "음성 선택" }));
+// 답변 읽어주기: 서버가 읽기 좋게 문장을 나눠 주고, 소리는 브라우저(speechSynthesis)로 냅니다.
+export const getSpeechSegments = (messageId) => run("getSpeechSegments", [messageId], () =>
+  request("/tts/synthesize", { method: "POST", body: { message_id: messageId }, what: "읽어주기" }));
 
 /* ================= 상담 질문지 ================= */
 export const generateQuestions = (body) => run("generateQuestions", [body], () =>

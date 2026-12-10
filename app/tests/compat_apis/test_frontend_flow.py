@@ -179,12 +179,21 @@ class TestFrontendFlow(TestCase):
     async def test_accounts_signup_login(self):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             body = {
+                "consents": [
+                    {"consent_type": t, "agreed": True}
+                    for t in ["TERMS", "PRIVACY", "SENSITIVE_HEALTH_INFO", "AI_NOTICE", "AGE_14_PLUS"]
+                ],
                 "email": "front@example.com",
                 "password": "Password123!",
                 "nickname": "프론트",
                 "driver_type": "PRIVATE",
             }
+            no_consent = await client.post("/api/v1/accounts/signup", json={**body, "consents": body["consents"][:4]})
+            assert no_consent.status_code == 400
             assert (await client.post("/api/v1/accounts/signup", json=body)).status_code == 201
+            from app.models.users import UserConsent
+
+            assert await UserConsent.filter(user__email="front@example.com").count() == 5
             assert (await client.post("/api/v1/accounts/signup", json=body)).status_code == 409
             login = await client.post(
                 "/api/v1/accounts/login",

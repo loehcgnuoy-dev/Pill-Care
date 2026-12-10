@@ -1,16 +1,66 @@
-import { ApiError, NotReadyError, getGuide, getPresets, sendMessage, sendMessageFeedback } from "../api.js";
+import { ApiError, NotReadyError, getGuide, getPresets, getSpeechSegments, sendMessage, sendMessageFeedback, sendVoiceCommand } from "../api.js";
 import { state } from "../state.js";
 import { DISCLAIMER, errorNotice, h, icon, prepNotice, srcLabel, toast } from "../ui.js";
 
 const REASONS = [["HARD_TO_UNDERSTAND", "이해하기 어려워요"], ["WRONG_INFO", "내용이 달라요"], ["NOT_HELPFUL", "도움이 안 돼요"]];
 const DEFAULT_NOTICE = "운전 중에는 사용하지 마세요. 안전한 곳에 정차한 뒤 이용해 주세요.";
 
-// AI 상담: 가이드(guide_id)를 근거로 버튼식 질문 + 직접 입력. 음성은 2차 개발이라 자리만 둡니다.
+// AI 상담: 가이드(guide_id)를 근거로 버튼식 질문 + 직접 입력 + 음성 번호 선택("1번") + 답변 읽어주기.
+// 음성 인식·읽기는 브라우저 기능(Web Speech API)을 쓰고, 지원하지 않는 브라우저에서는 버튼을 숨기거나 막습니다.
+const Recognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+const canSpeak = typeof window !== "undefined" && "speechSynthesis" in window;
+
+async function speak(messageId, fallbackText) {
+  window.speechSynthesis.cancel();
+  let segments = [fallbackText];
+  try { segments = (await getSpeechSegments(messageId)).segments || segments; } catch { /* 서버 실패 시 원문 그대로 읽기 */ }
+  for (const text of segments) {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR";
+    window.speechSynthesis.speak(u);
+  }
+}
 export default async function chat({ args }) {
   const guideId = args[0] || (state.guide && state.guide.guide_id);
   const head = h("header", { class: "page-head" }, h("div", null, h("h1", null, "AI 상담"), h("p", { class: "sub" }, "공식 의약품 정보를 바탕으로 답해 드려요.")));
   if (!guideId) {
-    return h("div", { class: "stack" }, head, h("div", { class: "card empty" }, icon("chat"),
+    /* ---- 음성 번호 선택 ---- */
+  const voiceBtn = h("button", { class: "btn ghost", type: "button", disabled: !Recognition, "aria-disabled": String(!Recognition) },
+    icon("mic"), Recognition ? "음성으로 선택 (예: \"1번\")" : "이 브라우저는 음성 인식을 지원하지 않아요");
+  voiceBtn.addEventListener("click", () => {
+    if (busy || !Recognition) return;
+    const rec = new Recognition();
+    rec.lang = "ko-KR";
+    rec.interimResults = false;
+    voiceBtn.textContent = "듣는 중이에요…";
+    rec.onresult = (ev) => voiceAsk(ev.results[0][0].transcript);
+    rec.onerror = () => toast("음성을 알아듣지 못했어요. 다시 눌러 주세요.");
+    rec.onend = () => { voiceBtn.replaceChildren(icon("mic"), "음성으로 선택 (예: \"1번\")"); };
+    rec.start();
+  });
+  async function voiceAsk(text) {
+    if (busy) return;
+    setBusy(true);
+    log.append(h("div", { class: "bubble me" }, `🎤 ${text}`));
+    try {
+      const sessionId = state.chatGuideId === guideId ? state.chatSessionId : null;
+      const r = await sendVoiceCommand({ recognized_text: text, chat_session_id: sessionId || undefined, item_seqs: itemSeqs.length ? itemSeqs : undefined, guide_id: guideId });
+      if (r.answer) {
+        state.chatSessionId = r.answer.chat_session_id;
+        state.chatGuideId = guideId;
+        log.append(answerBubble(r.answer));
+        if (canSpeak) speak(r.answer.message_id, r.answer.answer); // 음성으로 물었으면 답도 읽어 줌
+      } else {
+        log.append(h("div", { class: "bubble muted" }, r.guide_text || "다시 말씀해 주세요."));
+      }
+    } catch (e) {
+      log.append(e instanceof NotReadyError ? prepNotice(e) : errorNotice(e instanceof ApiError ? e.message : "음성 선택을 처리하지 못했어요."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return h("div", { class: "stack" }, head, h("div", { class: "card empty" }, icon("chat"),
       h("h2", null, "먼저 처방전을 제출해 주세요"),
       h("p", { class: "muted" }, "상담은 확인한 약 정보를 바탕으로 해요. 처방전을 올려 결과를 만든 뒤 이용할 수 있어요."),
       h("a", { class: "btn", href: "#/" }, "처방전 올리러 가기")));
@@ -60,9 +110,12 @@ export default async function chat({ args }) {
     }
     paintFb(false);
 
+    const readBtn = canSpeak && a.message_id
+      ? h("button", { class: "btn ghost", type: "button", style: "min-height:36px;padding:0 12px", "aria-label": "답변 읽어주기", onclick: () => speak(a.message_id, a.answer) }, "읽어주기")
+      : null;
     return h("div", { class: "bubble" },
-      h("div", { class: "by" }, srcLabel("ai")),
-      h("p", null, a.answer),
+      h("div", { class: "by row", style: "justify-content:space-between" }, srcLabel("ai"), readBtn),
+      h("p", { style: "white-space:pre-line" }, a.answer),
       a.safety_flag === "REFUSED" || a.is_within_scope === false
         ? h("div", { class: "srcline" }, "이 질문은 서비스 범위 밖이라 답변하지 않았어요.") : null,
       a.medical_consult_recommended ? h("div", { class: "srcline" }, "💬 의사·약사와 상담해 보시길 권해요.") : null,
@@ -117,12 +170,48 @@ export default async function chat({ args }) {
     h("input", { id: "msg", name: "msg", class: "input", placeholder: "궁금한 점을 입력하세요", autocomplete: "off", maxlength: "200" }),
     h("button", { class: "btn", type: "submit" }, "보내기"));
 
+  /* ---- 음성 번호 선택 ---- */
+  const voiceBtn = h("button", { class: "btn ghost", type: "button", disabled: !Recognition, "aria-disabled": String(!Recognition) },
+    icon("mic"), Recognition ? "음성으로 선택 (예: \"1번\")" : "이 브라우저는 음성 인식을 지원하지 않아요");
+  voiceBtn.addEventListener("click", () => {
+    if (busy || !Recognition) return;
+    const rec = new Recognition();
+    rec.lang = "ko-KR";
+    rec.interimResults = false;
+    voiceBtn.textContent = "듣는 중이에요…";
+    rec.onresult = (ev) => voiceAsk(ev.results[0][0].transcript);
+    rec.onerror = () => toast("음성을 알아듣지 못했어요. 다시 눌러 주세요.");
+    rec.onend = () => { voiceBtn.replaceChildren(icon("mic"), "음성으로 선택 (예: \"1번\")"); };
+    rec.start();
+  });
+  async function voiceAsk(text) {
+    if (busy) return;
+    setBusy(true);
+    log.append(h("div", { class: "bubble me" }, `🎤 ${text}`));
+    try {
+      const sessionId = state.chatGuideId === guideId ? state.chatSessionId : null;
+      const r = await sendVoiceCommand({ recognized_text: text, chat_session_id: sessionId || undefined, item_seqs: itemSeqs.length ? itemSeqs : undefined, guide_id: guideId });
+      if (r.answer) {
+        state.chatSessionId = r.answer.chat_session_id;
+        state.chatGuideId = guideId;
+        log.append(answerBubble(r.answer));
+        if (canSpeak) speak(r.answer.message_id, r.answer.answer); // 음성으로 물었으면 답도 읽어 줌
+      } else {
+        log.append(h("div", { class: "bubble muted" }, r.guide_text || "다시 말씀해 주세요."));
+      }
+    } catch (e) {
+      log.append(e instanceof NotReadyError ? prepNotice(e) : errorNotice(e instanceof ApiError ? e.message : "음성 선택을 처리하지 못했어요."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return h("div", { class: "stack" }, head,
     h("div", { class: "notice drive" }, icon("car"), h("div", null, h("b", null, "운전 중에는 사용하지 마세요"), notice)),
     presetErr ? (presetErr instanceof NotReadyError ? prepNotice(presetErr) : errorNotice(presetErr.message)) : null,
     noItemsNote,
     log, qbtns, form,
-    h("button", { class: "btn ghost", type: "button", disabled: true, "aria-disabled": "true" }, icon("mic"), "음성으로 선택 (2차 개발 예정)"),
+    voiceBtn,
     h("p", { class: "disclaimer" }, DISCLAIMER),
   );
 }

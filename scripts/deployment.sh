@@ -108,6 +108,9 @@ echo ""
 # ---------- EC2 내에 배포 준비 파일 복사  ----------
 scp -i ~/.ssh/${ssh_key_file} envs/.prod.env ubuntu@${ec2_ip}:~/project/.env
 scp -i ~/.ssh/${ssh_key_file} infra/docker/docker-compose.prod.yml ubuntu@${ec2_ip}:~/project/docker-compose.yml
+# 프론트엔드 정적 파일 (nginx가 / 경로로 서빙). 개발용 dev-server.mjs·문서는 제외
+ssh -i ~/.ssh/${ssh_key_file} ubuntu@${ec2_ip} "rm -rf ~/project/frontend && mkdir -p ~/project/frontend"
+scp -i ~/.ssh/${ssh_key_file} -r frontend/index.html frontend/css frontend/js ubuntu@${ec2_ip}:~/project/frontend/
 if [[ "$is_https" == "1" ]] ; then
   # ---------- prod_http.conf 파일의 server_name 자동 수정 ----------
   sed -i '' "s/server_name .*/server_name ${ec2_ip};/g" infra/nginx/prod_http.conf

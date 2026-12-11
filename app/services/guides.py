@@ -88,6 +88,20 @@ def life_rules(contexts: list[DrugContext], profile: dict[str, Any] | None) -> l
         tips.append(("졸음과 운전", body, "운전 주의 분석 결과"))
     if "혈압" in classes:
         tips.append(("혈압 관리와 나트륨", "국물 요리 등 짠 음식을 줄이면 혈압 관리에 도움이 돼요.", "건강정보"))
+    if profile and profile.get("supplements"):
+        others = ", ".join(profile["supplements"][:3])
+        tips.append(
+            (
+                "함께 먹는 약 확인",
+                f"함께 드시는 {others}은(는) 처방약과 같이 먹어도 되는지 약사에게 확인하세요.",
+                "생활정보",
+            )
+        )
+    if profile and profile.get("discomfort_symptoms"):
+        symptoms = ", ".join(profile["discomfort_symptoms"][:2])
+        tips.append(
+            ("불편한 증상 기록", f"'{symptoms}' 증상이 언제 나타나는지 적어 두었다가 진료 때 알려 주세요.", "생활정보")
+        )
     tips.append(("복약 시간 지키기", "매일 같은 시간에 복용하면 잊지 않고 복용하기 쉬워요.", "건강정보"))
     return tips
 
@@ -202,8 +216,12 @@ class TemplateGuideGenerator:
 
 
 def get_guide_generator() -> GuideGenerator:
-    # TODO(LLM 담당): LLM 생성기로 교체. model·prompt_version이 바뀌면 캐시 키도 자동으로 달라짐
-    return TemplateGuideGenerator()
+    """ANTHROPIC_API_KEY가 있으면 LLM 생성기(쉬운 설명만 LLM, 근거·수치는 템플릿), 없으면 템플릿.
+    model·prompt_version이 캐시 키(input_hash)에 들어가므로 생성기가 바뀌면 새로 만들어진다."""
+    from app.services.chatbot import llm
+    from app.services.guide_llm import LlmGuideGenerator
+
+    return LlmGuideGenerator() if llm.is_available() else TemplateGuideGenerator()
 
 
 def check_safety(content: dict[str, Any]) -> None:
@@ -297,6 +315,53 @@ class GuideService:
             guide.error_message = f"{type(exc).__name__}: {exc}"
             guide.latency_ms = int((time.perf_counter() - started) * 1000)
             await guide.save()
+
+    async def generate_fast(self, guide_id: int) -> bool:
+        """P95 응답시간용: 템플릿 가이드를 바로 완성(DONE)하고, LLM 문장은 enhance_with_llm에서 나중에 채운다.
+        LLM 생성기를 쓸 때만 True (뒤에 enhance_with_llm을 백그라운드로 실행해야 함)."""
+        from app.services.guide_llm import LlmGuideGenerator
+
+        if not isinstance(self.generator, LlmGuideGenerator):
+            await self.generate(guide_id)
+            return False
+        llm_generator = self.generator
+        self.generator = llm_generator.template
+        try:
+            await self.generate(guide_id)
+        finally:
+            self.generator = llm_generator
+        guide = await Guide.get(id=guide_id)
+        if guide.status != JobStatus.DONE or not guide.content:
+            return False
+        guide.content = {**guide.content, "generation": {"engine": "template", "ai_pending": True}}
+        await guide.save(update_fields=["content"])
+        return True
+
+    async def enhance_with_llm(self, guide_id: int) -> None:
+        """generate_fast로 만든 가이드에 LLM 쉬운 설명을 채운다. 실패해도 템플릿 가이드는 그대로 남는다."""
+        from app.services.guide_llm import llm_text
+
+        guide = await Guide.get_or_none(id=guide_id)
+        if guide is None or not guide.content:
+            return
+        started = time.perf_counter()
+        try:
+            med_ids = [m["medication_id"] for m in guide.input_snapshot["medications"]]
+            contexts = await build_contexts(await Medication.filter(id__in=med_ids).order_by("id"))
+            content = dict(guide.content)
+            content["generation"] = await llm_text(contexts, guide.input_snapshot.get("life_profile"), content)
+            check_safety(content)
+        except Exception as exc:
+            default_logger.exception("가이드 LLM 보강 실패 (guide_id=%s)", guide_id)
+            content = {**guide.content, "generation": {"engine": "template", "reason": f"{type(exc).__name__}"}}
+        content["generation"]["llm_ms"] = int((time.perf_counter() - started) * 1000)
+        # 그 사이 기록 저장(record) 등으로 바뀐 칸은 유지
+        latest = await Guide.get(id=guide_id)
+        for key in ("record", "prescription_summary"):
+            if latest.content and key in latest.content:
+                content[key] = latest.content[key]
+        latest.content = content
+        await latest.save(update_fields=["content"])
 
     async def get(self, user: User, guide_id: int) -> Guide:
         await fail_stale_guides(id=guide_id, user_id=user.id)

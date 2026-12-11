@@ -2,6 +2,48 @@ import { ApiError, NotReadyError, currentProfileId, exportQuestions, generateQue
 import { state } from "../state.js";
 import { DISCLAIMER, errorNotice, field, h, icon, prepNotice } from "../ui.js";
 
+// 카드뉴스 PNG: 브라우저에서 슬라이드마다 1080×1080 이미지로 그려 저장 (서버 변환 불필요)
+function wrap(ctx, text, maxWidth) {
+  // 띄어쓰기 단위로 줄바꿈, 한 단어가 너무 길 때만 글자 단위로 자름
+  const lines = [];
+  for (const para of String(text || "").split("\n")) {
+    let line = "";
+    for (const word of para.split(" ")) {
+      const next = line ? `${line} ${word}` : word;
+      if (ctx.measureText(next).width <= maxWidth) { line = next; continue; }
+      if (line) lines.push(line);
+      line = "";
+      for (const ch of word) {
+        if (ctx.measureText(line + ch).width > maxWidth && line) { lines.push(line); line = ch; } else line += ch;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+async function slidesToPng(q) {
+  const slides = q.card_news_slides || [];
+  for (const s of slides) {
+    const c = document.createElement("canvas");
+    c.width = 1080; c.height = 1080;
+    const ctx = c.getContext("2d");
+    const font = "'Pretendard','Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif";
+    ctx.fillStyle = "#F4FAF9"; ctx.fillRect(0, 0, 1080, 1080);
+    ctx.fillStyle = "#0F766E"; ctx.fillRect(0, 0, 1080, 16);
+    ctx.fillStyle = "#4F6968"; ctx.font = `500 34px ${font}`; ctx.fillText(`의료진 상담 질문지  ${s.slide_no} / ${slides.length}`, 80, 120);
+    ctx.fillStyle = "#0E2A2B"; ctx.font = `700 64px ${font}`;
+    let y = 240;
+    for (const line of wrap(ctx, s.title, 920)) { ctx.fillText(line, 80, y); y += 84; }
+    ctx.font = `400 46px ${font}`; y += 30;
+    for (const line of wrap(ctx, s.body, 920).slice(0, 12)) { ctx.fillText(line, 80, y); y += 66; }
+    ctx.fillStyle = "#4F6968"; ctx.font = `400 28px ${font}`;
+    ctx.fillText("필케어 · 약을 바꾸거나 복용 시간을 정해 주지 않아요", 80, 1020);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    download({ blob, filename: `consult_card_${q.question_id}_${s.slide_no}.png` });
+    await new Promise((r) => setTimeout(r, 300)); // 여러 파일 연속 저장 시 브라우저 차단 방지
+  }
+}
+
 function download({ blob, filename }) {
   const url = URL.createObjectURL(blob);
   const a = h("a", { href: url, download: filename });
@@ -55,7 +97,17 @@ export default async function consult({ args }) {
       h("div", { class: "row" },
         ...["png", "pdf"].map((fmt) => h("button", { class: "btn secondary", type: "button", onclick: async (e) => {
           const b = e.currentTarget; b.disabled = true;
-          try { download(await exportQuestions(q.question_id, fmt)); }
+          try {
+            if (fmt === "png") await slidesToPng(q);
+            else {
+              // PDF: 인쇄용 화면을 새 창으로 열고 인쇄 창에서 'PDF로 저장' (팝업 차단을 피하려고 창을 먼저 엶)
+              const win = window.open("", "_blank");
+              const { blob } = await exportQuestions(q.question_id, fmt);
+              const url = URL.createObjectURL(blob);
+              if (win) { win.location.href = url; win.addEventListener("load", () => win.print(), { once: true }); }
+              else download({ blob, filename: `상담질문지_${q.question_id}.html` });
+            }
+          }
           catch (err) { result.append(err instanceof NotReadyError ? prepNotice(err) : errorNotice(err.message || "저장하지 못했어요.")); }
           finally { b.disabled = false; }
         } }, icon("upload"), `${fmt.toUpperCase()}로 저장`))),

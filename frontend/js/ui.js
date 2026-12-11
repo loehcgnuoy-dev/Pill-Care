@@ -59,8 +59,10 @@ export function errorNotice(message) {
 }
 
 export function field({ id, label, hint, type = "text", tag = "input", ...rest }) {
+  // textarea는 value 속성이 화면에 반영되지 않아 내용으로 넣습니다 (저장된 값 다시 보여주기)
+  const { value, ...attrs } = rest;
   const control = tag === "textarea"
-    ? h("textarea", { id, name: id, class: "input", rows: "3", ...rest })
+    ? h("textarea", { id, name: id, class: "input", rows: "3", ...attrs }, value ?? "")
     : h("input", { id, name: id, type, class: "input", ...rest });
   return h("div", { class: "field" },
     h("label", { for: id }, label),

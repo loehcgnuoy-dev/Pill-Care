@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends
 
 from app.core import config
 from app.dependencies.security import get_admin_user
-from app.models.chat import ChatMessage, ChatRole
+from app.models.chat import ChatMessage, ChatRole, MessageFeedback
 from app.models.documents import OcrResult
-from app.models.guides import Guide
+from app.models.drugs import AliasType, DrugAlias
+from app.models.guides import Guide, GuideFeedback, RatingType
 from app.models.logs import DataSyncLog, ExternalApiLog
 from app.models.users import User
 
@@ -73,3 +74,45 @@ async def sync_logs(_: Annotated[User, Depends(get_admin_user)]) -> list[dict[st
         }
         for x in logs
     ]
+
+
+def _rate_rows(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """(모델, 프롬프트 버전)별 👍/👎 수·비율·👎 이유 집계."""
+    groups: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for r in rows:
+        key = tuple(r.get(k) for k in keys)
+        g = groups.setdefault(key, {**dict(zip(keys, key, strict=True)), "up": 0, "down": 0, "down_reasons": {}})
+        if r["rating"] == RatingType.UP:
+            g["up"] += 1
+        else:
+            g["down"] += 1
+            reason = r.get("reason") or "NONE"
+            g["down_reasons"][reason] = g["down_reasons"].get(reason, 0) + 1
+    for g in groups.values():
+        total = g["up"] + g["down"]
+        g["total"] = total
+        g["up_rate"] = round(g["up"] / total, 3) if total else None
+    return sorted(groups.values(), key=lambda g: -g["total"])
+
+
+@admin_router.get("/feedback/summary")
+async def feedback_summary(_: Annotated[User, Depends(get_admin_user)]) -> dict[str, Any]:
+    """사용자 피드백 → 개선 근거 (평가 3-4).
+    - 가이드: 모델·프롬프트 버전별 만족도 → 프롬프트 수정 전후 비교
+    - 챗봇: 모델(LLM/규칙)별 만족도
+    - '내용이 달라요' 피드백이 달린 가이드 목록 → 근거 데이터·규칙 점검 대상
+    - 사용자 수정으로 학습된 약 이름 별칭 수 (OCR 매칭 개선)"""
+    guide_rows = await GuideFeedback.all().values("rating", "reason", "model", "prompt_version")
+    chat_rows = await MessageFeedback.all().values("rating", "reason", "model")
+    wrong = (
+        await GuideFeedback.filter(reason="WRONG_INFO", guide_id__isnull=False)
+        .order_by("-id")
+        .limit(20)
+        .values("guide_id", "model", "prompt_version", "created_at")
+    )
+    return {
+        "guides": _rate_rows(guide_rows, ("model", "prompt_version")),
+        "chatbot": _rate_rows(chat_rows, ("model",)),
+        "wrong_info_guides": wrong,
+        "learned_aliases": await DrugAlias.filter(alias_type=AliasType.USER_CORRECTED).count(),
+    }

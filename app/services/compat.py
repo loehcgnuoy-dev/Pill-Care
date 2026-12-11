@@ -114,10 +114,12 @@ def guide_spec_fields(guide: Guide) -> dict[str, Any]:
                 "medication_id": m.get("medication_id"),
                 "item_seq": m.get("item_seq"),
                 "item_name": m.get("item_name"),
-                "source_labels": ["OCR_TEXT", "OFFICIAL_DATA"],
+                "source_labels": ["OCR_TEXT", "OFFICIAL_DATA", *(["AI_GENERATED"] if m.get("ai_generated") else [])],
                 "dosage_card": m.get("dosage_card"),
                 "driving_caution_code": code,
-                "driving_guide_plain": summary_plain(code),
+                # LLM 문장이 검증을 통과했으면 그것을, 아니면 DW 코드별 기본 문장
+                "driving_guide_plain": m.get("driving_tip") or summary_plain(code),
+                "easy_summary": m.get("easy_summary"),
                 "official_caution_raw": " ".join(sentences) or None,
                 "driving_symptoms": m.get("driving_symptoms", []),
                 "side_effects": m.get("side_effects", []),
@@ -131,6 +133,8 @@ def guide_spec_fields(guide: Guide) -> dict[str, Any]:
         "driving_overall": content.get("driving_overall"),
         "medication_guides": medication_guides,
         "life_guides": content.get("life_guides", []),
+        "overall_summary": content.get("overall_summary"),
+        "generation": content.get("generation", {"engine": "template"}),
         # v1 가이드(부작용 데이터 반영 전)는 기본 문구만
         "symptom_safety_checklist": content.get("symptom_checklist", BASE_SYMPTOM_CHECKLIST) if content else [],
         "grounding_verified": bool(meds) and all(m.get("source") for m in meds),
@@ -168,9 +172,8 @@ def profile_dict(profile: UserLifeProfile) -> dict[str, Any]:
         "daily_driving_hours": _num(profile.driving_hours_per_day),
         "driving_frequency": profile.driving_frequency,
         "alcohol_frequency": profile.alcohol_frequency,
-        # 아래 두 항목은 백엔드 테이블에 컬럼이 없어 저장하지 않음 (통합 메모 참고)
-        "discomfort_symptoms": [],
-        "supplements": [],
+        "discomfort_symptoms": list(profile.discomfort_symptoms or []),
+        "supplements": list(profile.supplements or []),
         "consent_to_use": True,
     }
 

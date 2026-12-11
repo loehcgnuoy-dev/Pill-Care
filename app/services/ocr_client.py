@@ -76,19 +76,44 @@ class ClovaOcrClient:
             "timestamp": int(time.time() * 1000),
             "images": [{"format": fmt, "name": "upload"}],
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            reply = await client.post(
-                self.url,
-                headers={"X-OCR-SECRET": self.secret},
-                data={"message": json.dumps(message)},
-                files={"file": (f"upload.{fmt}", content, mime_type)},
-            )
-        reply.raise_for_status()
-        payload = reply.json()
+        started = time.perf_counter()
+        status_code: int | None = None
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                reply = await client.post(
+                    self.url,
+                    headers={"X-OCR-SECRET": self.secret},
+                    data={"message": json.dumps(message)},
+                    files={"file": (f"upload.{fmt}", content, mime_type)},
+                )
+            status_code = reply.status_code
+            reply.raise_for_status()
+            payload = reply.json()
+        except Exception as exc:
+            await _log_call(started, False, status_code, f"{type(exc).__name__}")
+            raise
+        await _log_call(started, True, status_code, None)
         images = payload.get("images") or []
         if not images or any(img.get("inferResult") != "SUCCESS" for img in images):
             raise ValueError("CLOVA OCR inferResult가 SUCCESS가 아닙니다.")
         return output_from_payload(self.engine, payload)
+
+
+async def _log_call(started: float, success: bool, status_code: int | None, error: str | None) -> None:
+    """외부 API 호출 기록 (관리자 /admin/health의 CLOVA 성공률·P95 근거). 기록 실패는 무시."""
+    from app.models.logs import ApiProvider, ExternalApiLog
+
+    try:
+        await ExternalApiLog.create(
+            provider=ApiProvider.CLOVA_OCR,
+            endpoint="general",
+            success=success,
+            status_code=status_code,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            error_message=error,
+        )
+    except Exception:  # noqa: BLE001, S110 - 로그 기록 실패가 OCR을 막지 않게
+        pass
 
 
 def output_from_payload(engine: str, payload: dict[str, Any]) -> OcrOutput:

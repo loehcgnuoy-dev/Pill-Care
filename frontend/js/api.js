@@ -187,6 +187,10 @@ export const generateGuide = (body) => run("generateGuide", [body], () =>
 export const getGuide = (id) => run("getGuide", [id], () =>
   request(`/guides/${encodeURIComponent(id)}`, { what: "가이드 조회" }));
 
+// 가이드 평가 (👍/👎 + 이유). 프롬프트 버전별로 모아 개선에 사용
+export const sendGuideFeedback = (id, body) => run("sendGuideFeedback", [id, body], () =>
+  request(`/guides/${encodeURIComponent(id)}/feedback`, { method: "POST", body, what: "가이드 평가" }));
+
 /* ================= 챗봇 ================= */
 export const getPresets = (guideId) => run("getPresets", [guideId], () =>
   request("/chatbot/presets", { query: { guide_id: guideId }, what: "질문 버튼 목록" }));

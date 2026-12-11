@@ -117,4 +117,6 @@ def profile_snapshot(profile: UserLifeProfile | None) -> dict[str, Any] | None:
         "driving_hours_per_day": float(profile.driving_hours_per_day) if profile.driving_hours_per_day else None,
         "driving_frequency": profile.driving_frequency,
         "alcohol_frequency": profile.alcohol_frequency,
+        "discomfort_symptoms": list(profile.discomfort_symptoms or []),
+        "supplements": list(profile.supplements or []),
     }

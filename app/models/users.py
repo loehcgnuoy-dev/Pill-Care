@@ -118,6 +118,9 @@ class UserLifeProfile(models.Model):
     driving_hours_per_day = fields.DecimalField(max_digits=4, decimal_places=1, null=True)
     driving_frequency = fields.CharEnumField(enum_type=DrivingFrequency, max_length=20, null=True)
     alcohol_frequency = fields.CharEnumField(enum_type=AlcoholFrequency, max_length=20, null=True)
+    # 가이드·상담 질문지 개인화용 (사용자가 직접 적은 문장 목록, 진단명으로 해석하지 않음)
+    discomfort_symptoms: fields.JSONField[list[str]] = fields.JSONField(default=list)
+    supplements: fields.JSONField[list[str]] = fields.JSONField(default=list)
     updated_at = fields.DatetimeField(auto_now=True)
 
     class Meta:

@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field
 from tortoise.transactions import in_transaction
@@ -22,6 +22,7 @@ from app.core import config
 from app.core.utils.security import hash_password
 from app.dependencies.security import get_request_user
 from app.dtos.auth import ConsentItem, LoginRequest
+from app.dtos.users import LifeProfileRequest
 from app.models.documents import DocType, Document
 from app.models.drugs import Drug
 from app.models.enums import JobStatus
@@ -45,6 +46,7 @@ from app.services.documents import DocumentService, process_documents
 from app.services.guides import GuideService
 from app.services.medications import MedicationService
 from app.services.ocr_client import get_ocr_client
+from app.services.users import UserManageService
 
 compat_router = APIRouter(tags=["frontend-compat"])
 
@@ -106,8 +108,8 @@ class CompatProfileRequest(BaseModel):
     daily_driving_hours: Annotated[float | None, Field(None, ge=0, le=24)]
     driving_frequency: DrivingFrequency | None = None
     alcohol_frequency: AlcoholFrequency | None = None
-    discomfort_symptoms: list[str] = Field(default_factory=list)
-    supplements: list[str] = Field(default_factory=list)
+    discomfort_symptoms: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=10)
+    supplements: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=10)
     consent_to_use: bool = False
 
 
@@ -124,21 +126,28 @@ async def compat_get_profile(
 
 @compat_router.put("/drivers/profile")
 async def compat_put_profile(body: CompatProfileRequest, user: UserDep) -> dict[str, Any]:
-    if not body.consent_to_use:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="생활정보 활용 동의가 필요합니다.")
-    values = {
-        "occupation": body.occupation,
-        "work_start_time": body.work_start_time,
-        "work_end_time": body.work_end_time,
-        "driving_hours_per_day": body.daily_driving_hours,
-        "driving_frequency": body.driving_frequency,
-        "alcohol_frequency": body.alcohol_frequency,
-    }
-    profile, _ = await UserLifeProfile.update_or_create(defaults=values, user_id=user.id)
-    return profile_dict(profile)
+    """UserManageService.upsert_profile 사용: 생활정보 활용 동의(LIFE_INFO_USE)를 함께 기록."""
+    data = LifeProfileRequest(
+        occupation=body.occupation,
+        work_start_time=body.work_start_time,
+        work_end_time=body.work_end_time,
+        driving_hours_per_day=Decimal(str(body.daily_driving_hours)) if body.daily_driving_hours is not None else None,
+        driving_frequency=body.driving_frequency,
+        alcohol_frequency=body.alcohol_frequency,
+        discomfort_symptoms=body.discomfort_symptoms,
+        supplements=body.supplements,
+        consent_to_use=body.consent_to_use,
+    )
+    return profile_dict(await UserManageService().upsert_profile(user, data))
 
 
 # ================= OCR =================
+async def _session_meds(user: User, group_id: UUID) -> list[Medication]:
+    """인식 세션의 복약 항목. 사진 여러 장은 동시에 처리되므로 (문서, 생성 순)으로 정렬해 순번(item_index)을 고정."""
+    meds = await MedicationService().list_for_user(user, upload_group_id=group_id)
+    return sorted(meds, key=lambda m: (m.document_id, m.id))  # type: ignore[attr-defined]
+
+
 async def _group_documents(user: User, session_id: str) -> tuple[UUID, list[Document]]:
     try:
         group_id = UUID(session_id)
@@ -172,7 +181,7 @@ async def compat_upload_ocr(
     results = [r for d in documents for r in d.ocr_results if r.error_message is None]  # type: ignore[attr-defined]
     confidences = [float(r.avg_confidence) for r in results if r.avg_confidence is not None]
     ocr_ms = sum(r.ocr_ms or 0 for r in results)
-    meds = await MedicationService().list_for_user(user, upload_group_id=group_id)
+    meds = await _session_meds(user, group_id)
     # 문서별 parsed_json 항목과 그 문서에서 만든 복약 항목은 같은 순서 (create_from_parsed)
     parsed_items: dict[int, dict[str, Any]] = {}
     notices: list[str] = []
@@ -250,7 +259,7 @@ async def compat_confirm_items(session_id: str, body: ConfirmRequest, user: User
     """1차 확인 결과 저장: 고친 값은 medication_corrections에 남기고 복약 항목을 확정(is_active)한다."""
     group_id, documents = await _group_documents(user, session_id)
     service = MedicationService()
-    meds = await service.list_for_user(user, upload_group_id=group_id)
+    meds = await _session_meds(user, group_id)
     confirmed: list[Medication] = []
     async with in_transaction():
         for doc in documents:
@@ -344,13 +353,18 @@ def _spec_guide(guide: Guide) -> dict[str, Any]:
 
 @compat_router.post("/guides/generate")
 async def compat_generate_guide(
-    body: CompatGuideRequest, user: UserDep, service: Annotated[GuideService, Depends(GuideService)]
+    body: CompatGuideRequest,
+    user: UserDep,
+    service: Annotated[GuideService, Depends(GuideService)],
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     """명세서 형식(동기): 가이드를 바로 만들어 반환. 같은 입력이면 저장된 가이드를 재사용."""
     med_ids = await _guide_medications(user, body)
     guide, created = await service.request(user, med_ids, regenerate=False)
     if created:
-        await service.generate(guide.id)
+        # 템플릿 가이드를 바로 돌려주고, LLM 쉬운 설명은 응답 뒤에 채움 (프론트는 ai_pending이면 다시 조회)
+        if await service.generate_fast(guide.id):
+            background_tasks.add_task(service.enhance_with_llm, guide.id)
         guide = await service.get(user, guide.id)
     if guide.status != JobStatus.DONE or not guide.content:
         return JSONResponse(  # type: ignore[return-value]

@@ -37,6 +37,12 @@ class LifeProfileRequest(BaseModel):
     driving_hours_per_day: Annotated[Decimal | None, Field(None, ge=0, le=24, max_digits=4, decimal_places=1)]
     driving_frequency: DrivingFrequency | None = None
     alcohol_frequency: AlcoholFrequency | None = None
+    discomfort_symptoms: list[Annotated[str, Field(max_length=100)]] = Field(
+        default_factory=list, max_length=10, description="불편한 증상 (예: 감기약 먹고 졸음)"
+    )
+    supplements: list[Annotated[str, Field(max_length=100)]] = Field(
+        default_factory=list, max_length=10, description="함께 먹는 약·건강기능식품"
+    )
     consent_to_use: bool = Field(description="생활정보 수집·활용 동의 (LIFE_INFO_USE). 처음 저장할 때 true 필요")
 
 
@@ -47,4 +53,6 @@ class LifeProfileResponse(BaseSerializerModel):
     driving_hours_per_day: float | None
     driving_frequency: DrivingFrequency | None
     alcohol_frequency: AlcoholFrequency | None
+    discomfort_symptoms: list[str]
+    supplements: list[str]
     updated_at: datetime

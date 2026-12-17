@@ -12,11 +12,12 @@ from app.models.documents import DocType, Document, OcrResult, QualityStatus
 from app.models.enums import JobStatus
 from app.models.users import User
 from app.repositories.document_repository import DocumentRepository
+from app.services import ocr_text_match
 from app.services.medications import create_from_parsed
 from app.services.ocr_client import OcrClient, OcrOutput
 from app.services.ocr_v97 import V97PrescriptionParser
 from app.services.ocr_yejin import ENGINE_MODEL, drop_noise_items, link_items, name_candidates
-from app.services.prescription_parser import PrescriptionParser, get_prescription_parser
+from app.services.prescription_parser import ParsedItem, PrescriptionParser, get_prescription_parser
 from app.services.privacy import mask_pii
 from app.services.recovery import fail_stale_documents
 
@@ -197,8 +198,23 @@ async def _finish(
                 parsed.items = link_items(parsed.items, hits, pages, package=package)
                 parse_model = f"{doc_parser.model}+{ENGINE_MODEL}"
             elif package:
-                # 성분표만 찍힌 포장 뒷면 등: 문장 조각·회사명이 약 항목으로 생기지 않게
-                parsed.items = drop_noise_items(parsed.items)
+                # 제품명이 안 찍힌 포장 면(성분표·효능·용법): 성분·효능·용법 문장 일치율로 후보를 찾아 사용자 확인 요청
+                text_hits, info = await ocr_text_match.text_candidates(pages)
+                if text_hits:
+                    words = "·".join(info.get("ingredients") or [])
+                    label = f"{words} 성분 약 (제품명 확인 필요)" if words else "제품명 확인 필요"
+                    parsed.items = [
+                        ParsedItem(
+                            raw_text=label,
+                            raw_name=label,
+                            engine_candidates=text_hits,
+                            unconfirmed_fields=["drug_name"],
+                        )
+                    ]
+                    parse_model = f"{doc_parser.model}+{ocr_text_match.MODEL}"
+                else:
+                    # 문장 조각·회사명이 약 항목으로 생기지 않게
+                    parsed.items = drop_noise_items(parsed.items)
         ocr_result.parsed_json = parsed.to_json()
         ocr_result.parse_model = parse_model
         ocr_result.prompt_version = doc_parser.prompt_version
